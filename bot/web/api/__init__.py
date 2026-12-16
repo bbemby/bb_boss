@@ -15,14 +15,14 @@ from .user_info import route as user_info_route
 from .login import router as login_router
 import hmac
 
-from bot import bot_token, LOGGER, api as config_api
+from bot import LOGGER, api as config_api
 
 emby_api_route = APIRouter(prefix="/emby", tags=["对接Emby的接口"])
 user_api_route = APIRouter(prefix="/user", tags=["对接用户信息的接口"])
 auth_api_route = APIRouter(prefix="/auth", tags=["用户认证接口"])
 
 async def verify_token(request: Request):
-    """验证API请求token: 优先独立 api.secret, 兼容旧 bot_token(存量调用方迁移期)。
+    """验证API请求token: 只认独立 api.secret(未配置时全部拒绝)。
     token 可经 Authorization: Bearer / X-Api-Key 头或 ?token= 传入; 日志不打印 token。"""
     token = None
     auth = request.headers.get("authorization", "")
@@ -34,13 +34,8 @@ async def verify_token(request: Request):
         token = request.query_params.get("token")
     if not token:
         raise HTTPException(status_code=401, detail="No token provided")
-    candidates = []
     secret = getattr(config_api, "secret", None)
-    if secret:
-        candidates.append(secret)
-    if bot_token:
-        candidates.append(bot_token)
-    if not any(hmac.compare_digest(str(token), str(c)) for c in candidates):
+    if not secret or not hmac.compare_digest(str(token), str(secret)):
         LOGGER.warning("Invalid token attempt from %s", request.client.host if request.client else "?")
         raise HTTPException(status_code=403, detail="Invalid token")
     return True
