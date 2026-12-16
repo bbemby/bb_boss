@@ -57,7 +57,7 @@ class Web:
 
         self.init_api()
         self.web_api = uvicorn.Server(
-            config=uvicorn.Config(self.app, host=config_api.http_url, port=config_api.http_port)
+            config=uvicorn.Config(self.app, host=config_api.http_url, port=config_api.http_port, access_log=False)  # 关闭访问日志: webhook URL 带 token, 避免落日志
         )
         server_config = self.web_api.config
         if not server_config.loaded:
