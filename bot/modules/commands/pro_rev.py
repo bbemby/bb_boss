@@ -85,7 +85,7 @@ async def pro_user(_, msg):
         
         # 更新emby表
         if e is not None and e.embyid is not None:
-            if sql_update_emby(Emby.name == username, lv='a'):
+            if sql_update_emby(Emby.name == username, lv='a', privacy_mode=True):
                 user_display = f'[{e.name}](tg://user?id={e.tg})' if e.tg else e.name
                 result_msg += f"🎉 恭喜：{user_display} 获得 {sign_name} 签出的白名单.\n"
             else:
@@ -105,7 +105,7 @@ async def pro_user(_, msg):
         e = sql_get_emby(tg=uid)
         if e is None or e.embyid is None:
             return await sendMessage(msg, f'[ta](tg://user?id={uid}) 还没有emby账户无法操作！请先注册')
-        if sql_update_emby(Emby.tg == uid, lv='a'):
+        if sql_update_emby(Emby.tg == uid, lv='a', privacy_mode=True):
             sign_name = f'{msg.sender_chat.title}' if msg.sender_chat else f'[{msg.from_user.first_name}](tg://user?id={msg.from_user.id})'
             await asyncio.gather(deleteMessage(msg), sendMessage(msg,
                                                                  f"**{random.choice(Yulv.load_yulv().wh_msg)}**\n\n"

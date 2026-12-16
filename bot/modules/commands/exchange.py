@@ -45,6 +45,7 @@ def _redeem_whitelist_code_atomic(register_code: str, user_id: int):
         if already_wl:
             return {"status": "already_wl"}
         user.lv = 'a'
+        user.privacy_mode = True  # 白名单默认隐藏用户名，想显示完整自己去面板关
         code.used = user_id
         code.usedtime = now
         session.commit()
