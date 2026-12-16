@@ -20,15 +20,34 @@ router = APIRouter()
 # 简单登录限流: 同 IP+用户名 5 分钟内失败 >=10 次拒绝
 import time as _time
 _login_failures = {}
+_LOGIN_WINDOW = 300          # 限流窗口（秒）
+_LOGIN_MAX_KEYS = 10000      # 字典条目上限，防 key 只增不减吃内存
+
+def _prune_login_failures(now: float):
+    # 清掉窗口外已无记录的 key；仍超上限时按最近失败时间删最旧的
+    stale = [k for k, ts in _login_failures.items()
+             if not ts or now - max(ts) >= _LOGIN_WINDOW]
+    for k in stale:
+        del _login_failures[k]
+    if len(_login_failures) > _LOGIN_MAX_KEYS:
+        oldest = sorted(_login_failures, key=lambda k: max(_login_failures[k]))
+        for k in oldest[:len(_login_failures) - _LOGIN_MAX_KEYS]:
+            del _login_failures[k]
 
 def _login_rate_limited(key: str) -> bool:
     now = _time.time()
-    hits = [t for t in _login_failures.get(key, []) if now - t < 300]
-    _login_failures[key] = hits
+    hits = [t for t in _login_failures.get(key, []) if now - t < _LOGIN_WINDOW]
+    if hits:
+        _login_failures[key] = hits
+    else:
+        _login_failures.pop(key, None)
     return len(hits) >= 10
 
 def _record_login_failure(key: str):
-    _login_failures.setdefault(key, []).append(_time.time())
+    now = _time.time()
+    _login_failures.setdefault(key, []).append(now)
+    if len(_login_failures) > _LOGIN_MAX_KEYS:
+        _prune_login_failures(now)
 
 
 
