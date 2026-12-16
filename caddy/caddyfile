@@ -1,4 +1,7 @@
 {
+	# 部署前必须设置环境变量 BOT_API_SECRET，值与 bot config.json 里 api.secret 一致，
+	# 否则 /emby/line_report、/emby/ban_playlist 会被 bot 以 401/403 拒绝（播放会被拦）。
+	# 例：BOT_API_SECRET=<api.secret> caddy run --config caddyfile
 	# 本地测试关闭自动 HTTPS，开启 debug 日志方便排查。
 	auto_https off
 	debug
@@ -48,19 +51,31 @@
 
 		route {
 			handle @playlist_create {
-				redir http://{args[4]}/emby/ban_playlist?eid={query.userId} 302
+				rewrite * /emby/ban_playlist?eid={query.userId}
+				reverse_proxy {args[4]} {
+					header_up Authorization "Bearer {env.BOT_API_SECRET}"
+				}
 			}
 
 			handle @playlist_items_post {
-				redir http://{args[4]}/emby/ban_playlist?eid={query.userId} 302
+				rewrite * /emby/ban_playlist?eid={query.userId}
+				reverse_proxy {args[4]} {
+					header_up Authorization "Bearer {env.BOT_API_SECRET}"
+				}
 			}
 
 			handle @playlist_item_delete {
-				redir http://{args[4]}/emby/ban_playlist?eid={query.userId} 302
+				rewrite * /emby/ban_playlist?eid={query.userId}
+				reverse_proxy {args[4]} {
+					header_up Authorization "Bearer {env.BOT_API_SECRET}"
+				}
 			}
 
 			handle @playlist_item_move {
-				redir http://{args[4]}/emby/ban_playlist?eid={query.userId} 302
+				rewrite * /emby/ban_playlist?eid={query.userId}
+				reverse_proxy {args[4]} {
+					header_up Authorization "Bearer {env.BOT_API_SECRET}"
+				}
 			}
 
 			handle @playlist_items_get {
@@ -74,6 +89,7 @@
 				# 再继续反代到 Emby。
 				forward_auth {args[4]} {
 					uri /emby/line_report?line={args[1]}&host={args[0]}
+					header_up Authorization "Bearer {env.BOT_API_SECRET}"
 					header_up X-Original-URI {uri}
 					header_up X-Emby-Authorization {header.X-Emby-Authorization}
 					header_up X-Emby-Token {header.X-Emby-Token}

@@ -6,7 +6,7 @@ services:
     container_name: mysql # 容器名
     command: mysqld --character-set-server=utf8mb4 --collation-server=utf8mb4_unicode_ci # 设置utf8字符集
     restart: always
-    network_mode: host
+    # bridge 网络：3306 只在 compose 内部网络可达，不映射到宿主机/公网
     environment:
       MYSQL_ROOT_PASSWORD: ${MYSQL_ROOT_PASSWORD:?set in .env}
       MYSQL_USER: susu   # 创建需要连接的用户
@@ -34,7 +34,11 @@ services:
     image: jingwei520/sakura_embyboss:latest # ARM与AMD镜像名称相同，会自动加载适合的镜像
     container_name: embyboss
     restart: always
-    network_mode: host
+    depends_on:
+      - mysql
+    # bridge 网络下用服务名 mysql 连数据库：config.json 里 db_host 填 "mysql"
+    ports:
+      - '8838:8838' # API 服务端口
     volumes:
       - ./config.json:/app/config.json
       - ./log:/app/log

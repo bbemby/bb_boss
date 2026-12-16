@@ -35,7 +35,7 @@ async def verify_token(request: Request):
     if not token:
         raise HTTPException(status_code=401, detail="No token provided")
     secret = getattr(config_api, "secret", None)
-    if not secret or not hmac.compare_digest(str(token), str(secret)):
+    if not secret or not hmac.compare_digest(str(token).encode(), str(secret).encode()):
         LOGGER.warning("Invalid token attempt from %s", request.client.host if request.client else "?")
         raise HTTPException(status_code=403, detail="Invalid token")
     return True

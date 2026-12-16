@@ -78,15 +78,21 @@ cp config_example.json config.json
 | Emby | `emby_api` | Emby API Key |
 | | `emby_url` | Emby 访问地址，末尾不带 `/` |
 | | `emby_line` | 展示给普通用户的 Emby 地址（MarkdownV2） |
-| MySQL | `db_host` / `db_user` / `db_pwd` / `db_name` / `db_port` | 数据库连接信息 |
+| MySQL | `db_host` / `db_user` / `db_pwd` / `db_name` / `db_port` | 数据库连接信息（docker-compose 部署时 `db_host` 填服务名 `mysql`） |
+| API 鉴权 | `api.secret` | **必填**。独立 API 密钥（自己生成一串随机字符），不要用 `bot_token`；不设则所有 API 接口（`/user/*`、`/emby/*`、`/auth/*`）全部 403。cfqm 侧 `EMBYBOSS_API_KEY`、caddy 的 `BOT_API_SECRET` 环境变量、nginx 模板里的占位符都填同一个值 |
 
 **自动更新：** 本仓库 `auto_update.git_repo` 已改为 `bbemby/bb_boss`，魔改用户请保持此值，以免被原仓库覆盖。
 
 #### 5. 启动
 
+先准备 `.env`（compose 从这里读 MySQL 密码，不填会报错退出）：
+
 ```bash
+cp .env.example .env   # 然后把里面的占位密码改成真实密码
 docker-compose up -d
 ```
+
+MySQL 走 compose 内部 bridge 网络，3306 不映射到宿主机/公网；embyboss 容器用服务名 `mysql` 连库，`config.json` 里 `db_host` 填 `mysql`。
 
 查看日志：
 
@@ -186,8 +192,11 @@ systemctl restart embyboss
 用于 cfqm 查询白名单用户：
 
 ```
-GET http://<服务器>:8838/user/whitelist?emby_id=<Emby用户名>&token=<bot_token>
+GET http://<服务器>:8838/user/whitelist?emby_id=<Emby用户名>
+Authorization: Bearer <api.secret>
 ```
+
+鉴权只认 `config.json` 里的 `api.secret`（独立 API 密钥，不要用 `bot_token`），可经 `Authorization: Bearer` / `X-Api-Key` 头或 `?token=` 传入；`api.secret` 未设置时全部 403。
 
 返回：
 
@@ -198,7 +207,7 @@ GET http://<服务器>:8838/user/whitelist?emby_id=<Emby用户名>&token=<bot_to
 
 #### 3. cfqm 连接返回 403
 
-`/user/*` 接口需要 `?token=<bot_token>` 鉴权，请在 cfqm 中配置 `EMBYBOSS_BOT_TOKEN`。
+先确认 `config.json` 里 `api.secret` 已设置（未设置全部 403），再在 cfqm 中把 `EMBYBOSS_API_KEY` 设为同一个值。
 
 ---
 
