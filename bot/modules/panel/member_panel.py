@@ -832,11 +832,11 @@ async def monitor_switch(_, call):
     if not e:
         return await callAnswer(call, '⚠️ 数据库没有你，请重新 /start录入', True)
     if e.lv != 'a':
-        return await callAnswer(call, '💢 需要开通白名单才能使用该功能', True)
+        return await callAnswer(call, '💢 需要开通白名单才能使用（播放通知隐藏用户名）', True)
     new_mode = not bool(e.privacy_mode)
     if sql_update_emby(Emby.tg == call.from_user.id, privacy_mode=new_mode):
-        status_text = '已开启' if new_mode else '已关闭'
-        await callAnswer(call, f'🔒 监控开关{status_text}，播放通知中的用户名将只显示首字', True)
+        status_text = '🙈 已开启：播放通知里你的用户名只显示首字，其余打码' if new_mode else '👀 已关闭：播放通知里将显示你的完整用户名'
+        await callAnswer(call, status_text, True)
         LOGGER.info(f'【监控开关】用户 {call.from_user.id} 将隐私模式设为 {new_mode}')
         # 刷新用户面板
         await members(_, call)
