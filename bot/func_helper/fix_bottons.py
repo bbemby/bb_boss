@@ -6,7 +6,7 @@ from bot import chanel, main_group, bot_name, extra_emby_libs, tz_id, tz_ad, tz_
     schedall, auto_update, fuxx_pitao, moviepilot, red_envelope, config, LOGGER
 from bot.func_helper import nezha_res
 from bot.func_helper.emby import emby
-from bot.func_helper.utils import members_info
+from bot.func_helper.utils import members_info, convert_to_beijing_time
 
 cache = Cache()
 
@@ -427,6 +427,39 @@ register_code_ikb = ikb([[('🎟️ 注册', 'create'), ('⭕ 取消', 'closeit'
 dp_g_ikb = ikb([[("🈺 ╰(￣ω￣ｏ)", "t.me/Aaaaa_su", "url")]])
 
 
+async def _last_activity_fallback_text(embyid):
+    """无 30 天播放记录时，用 FYMS 用户的最后活动/登录时间兜底显示。"""
+    try:
+        success, info = await emby.user(emby_id=embyid)
+        if success and isinstance(info, dict):
+            raw = info.get("LastActivityDate") or info.get("LastLoginDate")
+            if raw:
+                try:
+                    shown = convert_to_beijing_time(raw).strftime("%Y-%m-%d %H:%M:%S")
+                except Exception:
+                    shown = str(raw).split(".")[0].replace("T", " ").rstrip("Z")
+                return (f"**· 🔋 上次活动** | {shown}（登录/活动）\n"
+                        f"**· 📅 过去30天** | 0 分钟（无播放记录）")
+    except Exception as e:
+        LOGGER.error(f"获取用户最后活动时间失败: {embyid} - {str(e)}")
+    return f"**· 📅 过去30天未有记录**"
+
+
+async def _max_activity_time(embyid, play_time):
+    """上次活动取播放时间与 FYMS 最后活动/登录时间两者较新的一个（登录/浏览也算活动）。"""
+    play = play_time.split('.')[0]
+    try:
+        success, info = await emby.user(emby_id=embyid)
+        if success and isinstance(info, dict):
+            cands = [v for v in (info.get("LastActivityDate"), info.get("LastLoginDate")) if v]
+            if cands:
+                act = max(convert_to_beijing_time(v).strftime("%Y-%m-%d %H:%M:%S") for v in cands)
+                return act if act > play else play
+    except Exception as e:
+        LOGGER.error(f"获取用户最后活动时间失败: {embyid} - {str(e)}")
+    return play
+
+
 async def cr_kk_ikb(uid, first):
     text = ''
     text1 = ''
@@ -475,10 +508,14 @@ async def cr_kk_ikb(uid, first):
                 rst = await emby.emby_cust_commit(emby_id=embyid, days=30)
                 last_time = rst[0][0]
                 toltime = rst[0][1]
+                # 登录/浏览也算活动：上次活动取播放时间与 FYMS 最后活动/登录时间两者较新的一个
+                last_time = await _max_activity_time(embyid, last_time)
                 text1 = f"**· 🔋 上次活动** | {last_time.split('.')[0]}\n" \
                         f"**· 📅 过去30天** | {toltime} 分钟"
-            except (TypeError, IndexError, ValueError):
-                text1 = f"**· 📅 过去30天未有记录**"
+            except (TypeError, IndexError, ValueError, AttributeError):
+                # 30 天内无播放记录：fallback 到 FYMS 用户的 LastActivityDate/LastLoginDate
+                # （只登录/浏览、短播未上报时播放表里没记录，但 FYMS 用户本身有活动时间）
+                text1 = await _last_activity_fallback_text(embyid)
         else:
             keyboard.append(['✨ 赠送资格', f'gift-{uid}'])
         text += f"**· 🍉 TG&名称** | [{first}](tg://user?id={uid})\n" \

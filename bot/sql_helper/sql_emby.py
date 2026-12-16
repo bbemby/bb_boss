@@ -26,6 +26,7 @@ class Emby(Base):
     iv = Column(Integer, default=0)
     ch = Column(DateTime, nullable=True)
     privacy_mode = Column(Boolean, default=False)
+    banned_at = Column(DateTime, nullable=True)  # 因不活跃被封的时间(北京时间墙钟), 封后15天删号以此为准
 
 def sql_add_emby(tg: int):
     """

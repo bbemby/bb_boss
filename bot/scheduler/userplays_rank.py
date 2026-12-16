@@ -2,6 +2,7 @@ import math
 import cn2an
 from datetime import datetime, timezone, timedelta
 
+from pyrogram.errors import PeerIdInvalid
 from bot import bot, bot_photo, group, sakura_b, LOGGER, ranks, _open 
 from bot.func_helper.emby import emby
 from bot.func_helper.utils import convert_to_beijing_time, convert_s, cache, get_users, tem_deluser
@@ -123,45 +124,57 @@ class Uplaysinfo:
             if e is None:
                 continue
 
-            elif e.lv == 'c':
+            # 活跃时间取 LastActivityDate 与 LastLoginDate 两者较新的一个 (登录也算活跃)
+            ac_dates = []
+            for _k in ("LastActivityDate", "LastLoginDate"):
                 try:
-                    ac_date = convert_to_beijing_time(user["LastActivityDate"])
+                    ac_dates.append(convert_to_beijing_time(user[_k]))
                 except KeyError:
-                    ac_date = "None"
-                finally:
-                    if ac_date == "None" or ac_date + timedelta(days=15) < now:
-                        if await emby.emby_del(emby_id=e.embyid):
-                            sql_update_emby(Emby.embyid == e.embyid, embyid=None, name=None, pwd=None, pwd2=None, lv='d',
-                                            cr=None, ex=None)
-                            tem_deluser()
-                            msg += f'**🔋活跃检测** - [{e.name}](tg://user?id={e.tg})\n#id{e.tg} 禁用后未解禁，已执行删除。\n\n'
-                            LOGGER.info(f"【活跃检测】- 删除账户 {user['Name']} #id{e.tg}")
-                        else:
-                            msg += f'**🔋活跃检测** - [{e.name}](tg://user?id={e.tg})\n#id{e.tg} 禁用后未解禁，执行删除失败。\n\n'
-                            LOGGER.info(f"【活跃检测】- 删除账户失败 {user['Name']} #id{e.tg}")
-            elif e.lv == 'b':
-                try:
-                    ac_date = convert_to_beijing_time(user["LastActivityDate"])
-                    
-                    # print(e.name, ac_date, now)
-                    if ac_date + timedelta(days=activity_check_days) < now:
-                        if await emby.emby_change_policy(emby_id=user["Id"], disable=True):
-                            sql_update_emby(Emby.embyid == user["Id"], lv='c')
-                            msg += f"**🔋活跃检测** - [{user['Name']}](tg://user?id={e.tg})\n#id{e.tg} {activity_check_days}天未活跃，禁用\n\n"
-                            LOGGER.info(f"【活跃检测】- 禁用账户 {user['Name']} #id{e.tg}：{activity_check_days}天未活跃")
-                        else:
-                            msg += f"**🎂活跃检测** - [{user['Name']}](tg://user?id={e.tg})\n{activity_check_days}天未活跃，禁用失败啦！检查emby连通性\n\n"
-                            LOGGER.info(f"【活跃检测】- 禁用账户 {user['Name']} #id{e.tg}：禁用失败啦！检查emby连通性")
-                except KeyError:
-                    if await emby.emby_change_policy(emby_id=user["Id"], disable=True):
-                        sql_update_emby(Emby.embyid == user["Id"], lv='c')
-                        msg += f"**🔋活跃检测** - [{user['Name']}](tg://user?id={e.tg})\n#id{e.tg} 注册后未活跃，禁用\n\n"
-                        LOGGER.info(f"【活跃检测】- 禁用账户 {user['Name']} #id{e.tg}：注册后未活跃禁用")
+                    pass
+            ac_date = max(ac_dates) if ac_dates else "None"
+
+            if e.lv == 'c':
+                # 删号以封禁时间为准: 因不活跃被封满15天且仍未活跃才删; 无封禁记录(到期/手动等其他封禁)不走此删除
+                _banned_at = getattr(e, 'banned_at', None)
+                if _banned_at is not None and _banned_at + timedelta(days=15) < now.replace(tzinfo=None) and ac_date != "None" and ac_date + timedelta(days=activity_check_days) < now:
+                    if await emby.emby_del(emby_id=e.embyid):
+                        sql_update_emby(Emby.embyid == e.embyid, embyid=None, name=None, pwd=None, pwd2=None, lv='d',
+                        cr=None, ex=None, banned_at=None)
+                        tem_deluser()
+                        msg += f'**🔋活跃检测** - [{e.name}](tg://user?id={e.tg})\n#id{e.tg} 禁用后未解禁，已执行删除。\n\n'
+                        LOGGER.info(f"- 删除账户 {user['Name']} #id{e.tg}")
                     else:
-                        msg += f"**🎂活跃检测** - [{user['Name']}](tg://user?id={e.tg})\n#id{e.tg} 注册后未活跃，禁用失败啦！检查emby连通性\n\n"
-                        LOGGER.info(f"【活跃检测】- 禁用账户 {user['Name']} #id{e.tg}：禁用失败啦！检查emby连通性")
+                        msg += f'**🔋活跃检测** - [{e.name}](tg://user?id={e.tg})\n#id{e.tg} 禁用后未解禁，执行删除失败。\n\n'
+                        LOGGER.info(f"- 删除账户失败 {user['Name']} #id{e.tg}")
+                elif ac_date == "None":
+                    LOGGER.info(f"- 跳过账户 {user['Name']} #id{e.tg}：无最后活动/登录时间，不删除")
+            elif e.lv == 'b':
+                if ac_date == "None":
+                    # 迁移用户无 LastActivityDate/LastLoginDate, 无法判断是否活跃, 跳过不封 (避免误封)
+                    LOGGER.info(f"- 跳过账户 {user['Name']} #id{e.tg}：无最后活动/登录时间，不禁用")
+                elif ac_date + timedelta(days=activity_check_days) < now:
+                    if await emby.emby_change_policy(emby_id=user["Id"], disable=True):
+                        sql_update_emby(Emby.embyid == user["Id"], lv='c', banned_at=now.replace(tzinfo=None))
+                        msg += f"**🔋活跃检测** - [{user['Name']}](tg://user?id={e.tg})\n#id{e.tg} {activity_check_days}天未活跃，禁用\n\n"
+                        LOGGER.info(f"- 禁用账户 {user['Name']} #id{e.tg}：{activity_check_days}天未活跃")
+                    else:
+                        msg += f"**🎂活跃检测** - [{user['Name']}](tg://user?id={e.tg})\n{activity_check_days}天未活跃，禁用失败啦！检查emby连通性\n\n"
+                        LOGGER.info(f"- 禁用账户 {user['Name']} #id{e.tg}：禁用失败啦！检查emby连通性")
         msg += '**活跃检测结束**\n'
         n = 1000
         chunks = [msg[i:i + n] for i in range(0, len(msg), n)]
         for c in chunks:
-            await bot.send_message(chat_id=group[0], text=c + f'**{datetime.now().strftime("%Y-%m-%d %H:%M:%S")}**')
+            text = c + f'**{datetime.now().strftime("%Y-%m-%d %H:%M:%S")}**'
+            try:
+                await bot.send_message(chat_id=group[0], text=text)
+            except (KeyError, PeerIdInvalid):
+                # session 里 peer 缓存丢了：先预热恢复再重试一次
+                try:
+                    from bot.func_helper.msg_utils import warmup_peer_cache
+                    await warmup_peer_cache()
+                    await bot.send_message(chat_id=group[0], text=text)
+                except Exception as e2:
+                    LOGGER.error(f"活跃检测汇报发送失败(已重试): {e2}")
+            except Exception as e:
+                LOGGER.error(f"活跃检测汇报发送失败: {e}")
+        LOGGER.info("活跃检测汇报已发送")

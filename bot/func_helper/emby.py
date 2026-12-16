@@ -92,7 +92,7 @@ class Embyservice(metaclass=Singleton):
     提供统一的异步HTTP请求、错误处理、重试机制和资源管理
     """
 
-    def __init__(self, url: str, api_key: str, timeout: int = 10, max_retries: int = 1):
+    def __init__(self, url: str, api_key: str, timeout: int = 30, max_retries: int = 2):
         """
         初始化 Emby 服务
         :param url: Emby 服务器地址
@@ -604,6 +604,28 @@ class Embyservice(metaclass=Singleton):
                 return -1
         except Exception as e:
             LOGGER.error(f"获取播放数量异常: {str(e)}")
+            return -1
+
+    @cache.memoize(ttl=120)
+    async def get_online_count(self) -> int:
+        """
+        获取当前在线用户数量（拥有 UserId 的会话去重）
+        :return: 在线用户数量
+        """
+        try:
+            result = await self._request('GET', '/emby/Sessions')
+            if result.success and result.data:
+                users = set()
+                for session in result.data:
+                    if session.get("UserId"):
+                        users.add(session.get("UserId"))
+                LOGGER.debug(f"当前在线用户数: {len(users)}")
+                return len(users)
+            else:
+                LOGGER.error(f"获取在线数量失败: {result.error}")
+                return -1
+        except Exception as e:
+            LOGGER.error(f"获取在线数量异常: {str(e)}")
             return -1
 
     async def terminate_session(self, session_id: str, reason: str = "Unauthorized client detected") -> bool:

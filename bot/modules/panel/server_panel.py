@@ -48,14 +48,21 @@ async def server(_, call):
     else:
         line = ' - **无权查看**'
     try:
-        online = await emby.get_current_playing_count()
+        online = await emby.get_online_count()
         if online == -1:
             online = 'Emby服务器断连 ·0'
     except Exception:
         online = 'Emby服务器断连 ·0'
+    try:
+        playing = await emby.get_current_playing_count()
+        if playing == -1:
+            playing = 'Emby服务器断连 ·0'
+    except Exception:
+        playing = 'Emby服务器断连 ·0'
     text = f'**▎↓目前线路 & 用户密码：**`{pwd}`\n' \
            f'{line}\n\n' \
            f'{server_info}' \
-           f'· 🎬 在线 | **{online}** 人\n\n' \
+           f'· 🎬 在线 | **{online}** 人\n' \
+           f'· ▶️ 正在播放 | **{playing}** 人\n\n' \
            f'**· 🌏 [{(datetime.now(timezone(timedelta(hours=8)))).strftime("%Y-%m-%d %H:%M:%S")}]**'
     await editMessage(call, text, buttons=keyboard)
