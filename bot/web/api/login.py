@@ -17,6 +17,20 @@ from bot import LOGGER
 
 router = APIRouter()
 
+# 简单登录限流: 同 IP+用户名 5 分钟内失败 >=10 次拒绝
+import time as _time
+_login_failures = {}
+
+def _login_rate_limited(key: str) -> bool:
+    now = _time.time()
+    hits = [t for t in _login_failures.get(key, []) if now - t < 300]
+    _login_failures[key] = hits
+    return len(hits) >= 10
+
+def _record_login_failure(key: str):
+    _login_failures.setdefault(key, []).append(_time.time())
+
+
 
 class LoginRequest(BaseModel):
     """登录请求模型"""
@@ -81,6 +95,9 @@ async def login(request: Request):
                 code=400,
                 message="缺少用户名"
             )
+        _rl_key = f"{request.client.host if request.client else '?'}:{username}"
+        if _login_rate_limited(_rl_key):
+            return LoginResponse(code=429, message="尝试次数过多，请稍后再试")
         embyindb = sql_get_emby(username)
         if not embyindb:
             LOGGER.warning(f"Login attempt for non-existent user: {username}")
@@ -97,6 +114,7 @@ async def login(request: Request):
         )
         
         if not success:
+            _record_login_failure(_rl_key)
             LOGGER.warning(f"Login failed for user: {username}")
             return LoginResponse(
                 code=401,
@@ -124,5 +142,5 @@ async def login(request: Request):
         LOGGER.error(f"Login error: {str(e)}")
         return LoginResponse(
             code=500,
-            message=f"服务器错误: {str(e)}"
+            message="服务器错误"
         )

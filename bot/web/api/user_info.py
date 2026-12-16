@@ -82,7 +82,7 @@ async def update_credit(request: Request):
     except json.JSONDecodeError:
         return {"code": 400, "message": "无效的JSON格式"}
     except Exception as e:
-        return {"code": 500, "message": f"服务器错误: {str(e)}"}
+        return {"code": 500, "message": "服务器错误"}
 
 @route.post("/ban")
 async def ban_user(request: Request):
@@ -127,4 +127,4 @@ async def ban_user(request: Request):
     except json.JSONDecodeError:
         return {"code": 400, "message": "无效的JSON格式"}
     except Exception as e:
-        return {"code": 500, "message": f"服务器错误: {str(e)}"}
+        return {"code": 500, "message": "服务器错误"}

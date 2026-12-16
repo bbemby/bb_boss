@@ -41,7 +41,7 @@ class Web:
         self.app.add_middleware(
             CORSMiddleware,
             allow_origins=config_api.allow_origins,  # 来源，可能有多个服务器的nginx，懒得写入配置会直接全梭了，需要的可以自己在字段里面加
-            allow_credentials=True,  # 允许使用证书
+            allow_credentials="*" not in (config_api.allow_origins or []),  # 通配来源时禁止携带凭据
             allow_methods=["*"],  # 允许跨域的方法
             allow_headers=["*"])  # 允许的请求头
 

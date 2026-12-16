@@ -111,7 +111,7 @@
     "price": 1
   },
   "auto_update": {
-    "status": true,
+    "status": false,
     "git_repo": "bbemby/bb_boss",
     "commit_sha": null
   },
@@ -125,6 +125,7 @@
     "http_port": 8838,
     "allow_origins": [
       "*"
-    ]
+    ],
+    "secret": ""
   }
 }

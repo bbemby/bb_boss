@@ -1,6 +1,7 @@
 import asyncio
 import glob
 import os
+import shlex
 from datetime import datetime
 
 from bot import LOGGER
@@ -16,8 +17,8 @@ class BackupDBUtils:
             os.makedirs(backup_dir)
         # 根据时间创建当前备份文件
         backup_file = os.path.join(backup_dir, f'{database_name}-{datetime.now().strftime("%Y-%m-%d-%H-%M-%S")}.sql')
-        command = f"mysqldump -h{host} --no-tablespaces -P{port} -u{user} -p\'{password}\' {database_name} > {backup_file}"
-        skip_ssl_command = f"mysqldump -h{host} --skip-ssl --no-tablespaces -P{port} -u{user} -p\'{password}\' {database_name} > {backup_file}"
+        command = f"mysqldump -h{shlex.quote(str(host))} --no-tablespaces -P{shlex.quote(str(port))} -u{shlex.quote(str(user))} -p{shlex.quote(str(password))} {shlex.quote(str(database_name))} > {shlex.quote(backup_file)}"
+        skip_ssl_command = f"mysqldump -h{shlex.quote(str(host))} --skip-ssl --no-tablespaces -P{shlex.quote(str(port))} -u{shlex.quote(str(user))} -p{shlex.quote(str(password))} {shlex.quote(str(database_name))} > {shlex.quote(backup_file)}"
         return_code = -1
         try:
             process = await asyncio.create_subprocess_shell(command)
@@ -53,8 +54,8 @@ class BackupDBUtils:
         backup_file_in_container = f'{database_name}-{datetime.now().strftime("%Y-%m-%d-%H-%M-%S")}.sql'
         backup_file_on_host = os.path.join(backup_dir, backup_file_in_container)
         # 进入容器，使用mysqldump备份文件
-        command = f'docker exec {container_name} sh -c "mysqldump  --no-tablespaces -u{user} -p\'{password}\' {database_name} > {backup_file_in_container}"'
-        skip_ssl_command = f'docker exec {container_name} sh -c "mysqldump --skip-ssl --no-tablespaces -u{user} -p\'{password}\' {database_name} > {backup_file_in_container}"'
+        command = f'docker exec {shlex.quote(str(container_name))} sh -c {shlex.quote(f"mysqldump --no-tablespaces -u{shlex.quote(str(user))} -p{shlex.quote(str(password))} {shlex.quote(str(database_name))} > {shlex.quote(backup_file_in_container)}")}'
+        skip_ssl_command = f'docker exec {shlex.quote(str(container_name))} sh -c {shlex.quote(f"mysqldump --skip-ssl --no-tablespaces -u{shlex.quote(str(user))} -p{shlex.quote(str(password))} {shlex.quote(str(database_name))} > {shlex.quote(backup_file_in_container)}")}'
         return_code = -1
         try:
             process = await asyncio.create_subprocess_shell(command)
@@ -69,14 +70,14 @@ class BackupDBUtils:
                 LOGGER.error(f"BOT数据库备份失败, error code: {return_code}")
                 return None
             # 将容器中的备份文件复制到本地
-            command = f'docker cp {container_name}:{backup_file_in_container} {backup_file_on_host}'
+            command = f'docker cp {shlex.quote(str(container_name) + ":" + backup_file_in_container)} {shlex.quote(backup_file_on_host)}'
             process = await asyncio.create_subprocess_shell(command)
             await process.communicate()
         except Exception as e:
             LOGGER.error(f"BOT数据库备份失败, error: {str(e)}")
         finally:
             # 删除容器中文件
-            command = f'docker exec {container_name} rm {backup_file_in_container}'
+            command = f'docker exec {shlex.quote(str(container_name))} rm {shlex.quote(backup_file_in_container)}'
             process = await asyncio.create_subprocess_shell(command)
             await process.communicate()
         LOGGER.info(f"BOT数据库备份成功,文件保存为 {backup_file_on_host}")

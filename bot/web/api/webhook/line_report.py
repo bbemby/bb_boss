@@ -93,9 +93,7 @@ def is_whitelist_line(session_server_address: str) -> bool:
     lines = whitelist_line if isinstance(whitelist_line, list) else [whitelist_line]
     for line in lines:
         whitelist_normalized = normalize_line_url(line)
-        if whitelist_normalized and (
-            whitelist_normalized in session_normalized or session_normalized in whitelist_normalized
-        ):
+        if whitelist_normalized and whitelist_normalized == session_normalized:
             return True
     return False
 

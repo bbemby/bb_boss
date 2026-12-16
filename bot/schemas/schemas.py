@@ -117,7 +117,7 @@ class MP(BaseModel):
     lv: Optional[str] = "b"
 
 class AutoUpdate(BaseModel):
-    status: bool = True
+    status: bool = False  # 默认关: 自动 pull+重启有供应链风险, 需手动开启
     git_repo: Optional[str] = "berry8838/Sakura_embyboss"  # github仓库名/魔改的请填自己的仓库
     commit_sha: Optional[str] = None  # 最近一次commit
     up_description: Optional[str] = None  # 更新描述
@@ -128,6 +128,7 @@ class API(BaseModel):
     http_url: Optional[str] = "0.0.0.0"
     http_port: Optional[int] = 8838
     allow_origins: Optional[List[Union[str, int]]] = None
+    secret: Optional[str] = None  # API 独立密钥(与 bot_token 分离); 为空时兼容校验 bot_token
 
     def __init__(self, **data):
         super().__init__(**data)
