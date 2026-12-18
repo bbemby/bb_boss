@@ -253,3 +253,54 @@ def sql_count_emby():
             return None, None, None
         else:
             return count.tg_count, count.embyid_count, count.lv_a_count
+
+
+def sql_update_credit_idempotent(tg, credit, idempotency_key):
+    """原子改积分 + 幂等去重。
+
+    同一 idempotency_key 只执行一次：已执行过的直接回当时的新余额。
+    返回 (状态, 新余额): ok / duplicate / no_user / insufficient / error
+    幂等表首次使用时自动建（CREATE TABLE IF NOT EXISTS），无需迁移。
+    """
+    from sqlalchemy import text
+    with Session() as session:
+        try:
+            session.execute(text(
+                "CREATE TABLE IF NOT EXISTS credit_idempotency ("
+                "idem_key VARCHAR(128) PRIMARY KEY, tg BIGINT NOT NULL, "
+                "credit INT NOT NULL, new_iv INT NOT NULL, "
+                "created_at DATETIME DEFAULT CURRENT_TIMESTAMP)"))
+            session.commit()
+            row = session.execute(
+                text("SELECT new_iv FROM credit_idempotency WHERE idem_key=:k"),
+                {"k": idempotency_key}).first()
+            if row:
+                return "duplicate", int(row[0])
+            emby = session.query(Emby).filter(Emby.tg == tg).with_for_update().first()
+            if emby is None:
+                session.rollback()
+                return "no_user", None
+            new_iv = int(emby.iv or 0) + int(credit)
+            if new_iv < 0:
+                session.rollback()
+                return "insufficient", None
+            emby.iv = new_iv
+            session.execute(
+                text("INSERT INTO credit_idempotency (idem_key, tg, credit, new_iv) "
+                     "VALUES (:k, :tg, :c, :iv)"),
+                {"k": idempotency_key, "tg": int(tg), "c": int(credit), "iv": new_iv})
+            session.commit()
+            return "ok", new_iv
+        except Exception as e:
+            session.rollback()
+            # 并发同 key 撞主键：说明另一请求已执行，回其结果
+            try:
+                row = session.execute(
+                    text("SELECT new_iv FROM credit_idempotency WHERE idem_key=:k"),
+                    {"k": idempotency_key}).first()
+                if row:
+                    return "duplicate", int(row[0])
+            except Exception:
+                pass
+            LOGGER.error(f"sql_update_credit_idempotent 异常 {e}")
+            return "error", None

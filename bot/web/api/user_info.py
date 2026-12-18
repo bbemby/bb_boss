@@ -8,7 +8,7 @@ Date:2024/8/27
 
 import json
 from fastapi import APIRouter, Request
-from bot.sql_helper.sql_emby import Emby, sql_get_emby, sql_update_emby
+from bot.sql_helper.sql_emby import Emby, sql_get_emby, sql_update_emby, sql_update_credit_idempotent
 from bot.func_helper.emby import emby
 from bot import LOGGER, group, bot
 
@@ -58,6 +58,20 @@ async def update_credit(request: Request):
         credit = data.get("credit")
         if not tg or credit is None:
             return {"code": 400, "message": "参数错误"}
+
+        # 带幂等键：原子执行+去重，网络重试不会重复扣/退
+        idem_key = str(data.get("idempotency_key") or "").strip()[:128]
+        if idem_key:
+            status, new_iv = sql_update_credit_idempotent(tg, int(credit), idem_key)
+            if status in ("ok", "duplicate"):
+                return {"code": 200, "data": {"tg": tg, "iv": new_iv,
+                                               "changed": credit,
+                                               "duplicate": status == "duplicate"}}
+            if status == "no_user":
+                return {"code": 404, "message": "用户不存在"}
+            if status == "insufficient":
+                return {"code": 400, "message": "积分不足"}
+            return {"code": 500, "message": "更新失败"}
 
         # 获取用户信息
         user = sql_get_emby(tg)
