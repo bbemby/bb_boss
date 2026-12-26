@@ -189,6 +189,9 @@ class Config(BaseModel):
     freeze_days: int = 5
     # 白名单用户专属的emby线路
     emby_whitelist_line: Optional[str] = None
+    # 144 固定模板播放查询服务 (FYMS 禁用 custom SQL 后的替代通道)
+    playback_query_url: Optional[str] = None
+    playback_query_secret: Optional[str] = None
     # 客户端过滤总开关
     client_filter_enabled: bool = False
     # 被拦截的user-agent模式列表

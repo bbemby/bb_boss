@@ -9,7 +9,7 @@ from datetime import datetime, timedelta, timezone
 from typing import Optional, Tuple, Dict, Any, List, Union
 from contextlib import asynccontextmanager
 
-from bot import emby_url, emby_api, emby_block, extra_emby_libs, LOGGER
+from bot import emby_url, emby_api, emby_block, extra_emby_libs, LOGGER, playback_query_url, playback_query_secret
 from bot.sql_helper.sql_emby import sql_update_emby, Emby
 from bot.func_helper.utils import pwd_create, convert_runtime, cache, Singleton
 
@@ -725,41 +725,48 @@ class Embyservice(metaclass=Singleton):
             LOGGER.error(f"账户验证异常: {username} - {str(e)}")
             return False, 0
 
+
+    async def _playback_query(self, template: str, params: dict):
+        """固定模板播放查询 (144 playback-query 服务)。
+
+        FYMS nightly 2026-12-22 起禁用 user_usage_stats 自定义 SQL,
+        原 submit_custom_query 一律 400。改为调用 FYMS 宿主机上的
+        固定模板查询服务直接读 playback_activity 表, 返回 results
+        (行数组列表), 失败返回 None。
+        """
+        if not playback_query_url or not playback_query_secret:
+            LOGGER.error("playback_query_url/secret 未配置")
+            return None
+        try:
+            async with aiohttp.ClientSession() as session, session.post(
+                    playback_query_url.rstrip('/') + '/query',
+                    json={"template": template, "params": params},
+                    headers={"X-Playback-Secret": playback_query_secret},
+                    timeout=aiohttp.ClientTimeout(total=30)) as resp:
+                data = await resp.json(content_type=None)
+                if resp.status == 200:
+                    return data.get("results", [])
+                LOGGER.error(f"播放查询失败 {template}: HTTP {resp.status} {data}")
+                return None
+        except Exception as e:
+            LOGGER.error(f"播放查询异常 {template}: {e}")
+            return None
+
+
     async def emby_cust_commit(self, emby_id: str = None, days: int = 7, method: str = None) -> Optional[List[Dict]]:
         """
-        执行自定义查询（已修复SQL注入问题）
-        :param emby_id: 用户ID
-        :param days: 查询天数
-        :param method: 查询方法
-        :return: 查询结果
+        播放时长查询 (原 user_usage_stats 自定义 SQL, 现走固定模板服务)
+        method='sp': [[用户名, 观看秒数], ...] 按时长降序
+        否则: [[最后播放时间(北京时间), 观看分钟数]] (无记录为空列表)
         """
-        try:
-            sub_time = datetime.now(timezone(timedelta(hours=8)))
-            start_time = (sub_time - timedelta(days=days)).strftime("%Y-%m-%d %H:%M:%S")
-            end_time = sub_time.strftime("%Y-%m-%d %H:%M:%S")
-            
-            # 注意：由于Emby API的限制，这里仍然需要拼接SQL
-            # 在实际生产环境中，建议在Emby服务器端实现参数化查询
-            if method == 'sp':
-                final_sql = f"SELECT UserId, SUM(PlayDuration - PauseDuration) AS WatchTime FROM PlaybackActivity WHERE DateCreated >= '{start_time}' AND DateCreated < '{end_time}' GROUP BY UserId ORDER BY WatchTime DESC"
-            else:
-                final_sql = f"SELECT MAX(DateCreated) AS LastLogin, SUM(PlayDuration - PauseDuration) / 60 AS WatchTime FROM PlaybackActivity WHERE UserId = '{emby_id}' AND DateCreated >= '{start_time}' AND DateCreated < '{end_time}' GROUP BY UserId"
-            
-            data = {
-                "CustomQueryString": final_sql,
-                "ReplaceUserId": True
-            }
-            
-            result = await self._request('POST', '/emby/user_usage_stats/submit_custom_query', json=data)
-            if result.success and result.data:
-                return result.data.get("results", [])
-            else:
-                LOGGER.error(f"自定义查询失败: {result.error}")
-                return None
-                
-        except Exception as e:
-            LOGGER.error(f"自定义查询异常: {str(e)}")
-            return None
+        sub_time = datetime.now(timezone(timedelta(hours=8)))
+        start_time = (sub_time - timedelta(days=days)).strftime("%Y-%m-%d %H:%M:%S")
+        end_time = sub_time.strftime("%Y-%m-%d %H:%M:%S")
+        if method == 'sp':
+            return await self._playback_query(
+                "watch_rank", {"start": start_time, "end": end_time})
+        return await self._playback_query(
+            "watch_user", {"uid": emby_id, "start": start_time, "end": end_time})
 
     async def users(self) -> Tuple[bool, Union[List[Dict], Dict[str, str]]]:
         """
@@ -1064,397 +1071,139 @@ class Embyservice(metaclass=Singleton):
             LOGGER.error(f"获取项目信息异常: {emby_id} -> {item_id} - {str(e)}")
             return False, {'error': str(e)}
 
-    async def get_emby_report(self, types: str = 'Movie', emby_id: str = None, days: int = 7, 
+
+    async def get_emby_report(self, types: str = 'Movie', emby_id: str = None, days: int = 7,
                              end_date: datetime = None, limit: int = 10) -> Tuple[bool, Union[List[Dict], str]]:
-        """
-        获取播放报告（已修复SQL注入问题）
-        :param types: 类型
-        :param emby_id: 用户ID
-        :param days: 天数
-        :param end_date: 结束日期
-        :param limit: 限制数量
-        :return: (是否成功, 报告数据或错误信息)
-        """
+        """播放报告: [[user_id, item_id, item_type, name, play_count, total_seconds], ...]"""
         try:
             if not end_date:
                 end_date = datetime.now(timezone(timedelta(hours=8)))
-            
             start_time = (end_date - timedelta(days=days)).strftime("%Y-%m-%d %H:%M:%S")
             end_time = end_date.strftime('%Y-%m-%d %H:%M:%S')
-            
-            # 构建安全的SQL查询
-            sql_parts = [
-                "SELECT UserId, ItemId, ItemType,",
-                " substr(ItemName,0, instr(ItemName, ' - ')) AS name," if types == 'Episode' else "ItemName AS name,",
-                "COUNT(1) AS play_count,",
-                "SUM(PlayDuration - PauseDuration) AS total_duarion",
-                "FROM PlaybackActivity",
-                f"WHERE ItemType = '{types}'",  # 这里应该验证types参数
-                f"AND DateCreated >= '{start_time}' AND DateCreated <= '{end_time}'",
-                "AND UserId not IN (select UserId from UserList)"
-            ]
-            
-            if emby_id:
-                # 验证user_id格式，防止SQL注入
-                if not emby_id.replace('-', '').replace('_', '').isalnum():
-                    LOGGER.error(f"无效的用户ID格式: {emby_id}")
-                    return False, "无效的用户ID格式"
-                sql_parts.append(f"AND UserId = '{emby_id}'")
-            
-            sql_parts.extend([
-                "GROUP BY name",
-                "ORDER BY total_duarion DESC",
-                f"LIMIT {int(limit)}"  # 确保limit是整数
-            ])
-            
-            sql = " ".join(sql_parts)
-            data = {
-                "CustomQueryString": sql,
-                "ReplaceUserId": False
-            }
-            
-            result = await self._request('POST', '/emby/user_usage_stats/submit_custom_query', json=data)
-            if result.success and result.data:
-                ret = result.data
-                if len(ret.get("colums", [])) == 0:
-                    return False, ret.get("message", "无数据")
-                LOGGER.debug(f"获取播放报告成功: {types}")
-                return True, ret.get("results", [])
-            else:
-                LOGGER.error(f"获取播放报告失败: {result.error}")
-                return False, f"🤕Emby 服务器连接失败: {result.error}"
-                
+            results = await self._playback_query("report", {
+                "types": types, "uid": emby_id or "",
+                "start": start_time, "end": end_time, "limit": int(limit)})
+            if results is None:
+                return False, "🤕Emby 服务器连接失败: 播放查询服务无响应"
+            if len(results) == 0:
+                return False, "无数据"
+            return True, results
         except Exception as e:
             LOGGER.error(f"获取播放报告异常: {str(e)}")
             return False, str(e)
 
+
     async def get_emby_userip(self, emby_id: str) -> Tuple[bool, Union[List[Dict], str]]:
-        """
-        获取用户IP和设备信息（已修复SQL注入问题）
-        :param emby_id: 用户ID
-        :return: (是否成功, 设备信息或错误信息)
-        """
+        """用户设备/IP: [[device_name, client_name, client_ip], ...] 最近优先"""
         try:
-            # 验证user_id格式
             if not emby_id.replace('-', '').replace('_', '').isalnum():
-                LOGGER.error(f"无效的用户ID格式: {emby_id}")
                 return False, "无效的用户ID格式"
-            
-            sql = f"SELECT DeviceName,ClientName, RemoteAddress FROM PlaybackActivity WHERE UserId = '{emby_id}'"
-            data = {
-                "CustomQueryString": sql,
-                "ReplaceUserId": True
-            }
-            
-            result = await self._request('POST', f'/emby/user_usage_stats/submit_custom_query?api_key={emby_api}', json=data)
-            if result.success and result.data:
-                ret = result.data
-                if len(ret.get("colums", [])) == 0:
-                    return False, ret.get("message", "无数据")
-                LOGGER.debug(f"获取用户设备信息成功: {emby_id}")
-                return True, ret.get("results", [])
-            else:
-                LOGGER.error(f"获取用户设备信息失败: {emby_id} - {result.error}")
-                return False, f"🤕Emby 服务器连接失败: {result.error}"
-                
+            results = await self._playback_query("user_ip", {"uid": emby_id})
+            if results is None:
+                return False, "🤕Emby 服务器连接失败: 播放查询服务无响应"
+            if len(results) == 0:
+                return False, "无数据"
+            return True, results
         except Exception as e:
             LOGGER.error(f"获取用户设备信息异常: {emby_id} - {str(e)}")
             return False, str(e)
 
+
+    async def _enrich_playback_users(self, results):
+        enriched = []
+        for item in results:
+            user_id = item[0]
+            user_success, user_info = await self.user(user_id)
+            username = user_info.get("Name", "未知用户") if user_success and isinstance(user_info, dict) else "未知用户"
+            enriched.append({
+                "UserId": user_id,
+                "Username": username,
+                "DeviceName": item[1],
+                "ClientName": item[2],
+                "RemoteAddress": item[3],
+                "LastActivity": item[4] if len(item) > 4 else "未知",
+                "ActivityCount": item[5] if len(item) > 5 else 0,
+            })
+        return enriched
+
+
     async def get_users_by_ip(self, ip_address: str, days: int = None) -> Tuple[bool, Union[List[Dict], str]]:
-        """
-        根据IP地址查询使用该IP的用户信息（已修复SQL注入问题）
-        :param ip_address: IP地址
-        :param days: 查询天数范围，默认30天
-        :return: (是否成功, 用户信息列表或错误信息)
-        """
+        """根据IP查询使用过的用户信息 (固定模板播放查询)"""
         try:
-            # 验证IP地址格式（简单验证）
-            import re
-            ip_pattern = r'^(?:(?:25[0-5]|2[0-4][0-9]|[01]?[0-9][0-9]?)\.){3}(?:25[0-5]|2[0-4][0-9]|[01]?[0-9][0-9]?)$'
-            if not re.match(ip_pattern, ip_address):
-                LOGGER.error(f"无效的IP地址格式: {ip_address}")
-                return False, "无效的IP地址格式"
-            
-            
-            
-            # 构建安全的SQL查询，查询使用指定IP的用户
-            sql = f"""
-                SELECT DISTINCT UserId, 
-                       DeviceName, 
-                       ClientName, 
-                       RemoteAddress,
-                       MAX(DateCreated) AS LastActivity,
-                       COUNT(*) AS ActivityCount
-                FROM PlaybackActivity 
-                WHERE RemoteAddress = '{ip_address}' 
-                
-            """
+            start_time = end_time = ""
             if days:
-                # 计算查询时间范围
                 sub_time = datetime.now(timezone(timedelta(hours=8)))
                 start_time = (sub_time - timedelta(days=days)).strftime("%Y-%m-%d %H:%M:%S")
                 end_time = sub_time.strftime("%Y-%m-%d %H:%M:%S")
-                sql += f" AND DateCreated >= '{start_time}' AND DateCreated <= '{end_time}'"
-            sql += " GROUP BY UserId, DeviceName, ClientName, RemoteAddress"
-            sql += " ORDER BY LastActivity DESC"
-            
-            data = {
-                "CustomQueryString": sql,
-                "ReplaceUserId": False
-            }
-            
-            result = await self._request('POST', f'/emby/user_usage_stats/submit_custom_query?api_key={emby_api}', json=data)
-            if result.success and result.data:
-                ret = result.data
-                if len(ret.get("colums", [])) == 0:
-                    return False, ret.get("message", "无数据")
-                
-                # 获取查询结果
-                results = ret.get("results", [])
-                
-                # 为每个用户获取用户名信息
-                enriched_results = []
-                for result_item in results:
-                    user_id = result_item[0]  # UserId 是第一列
-                    
-                    # 获取用户详细信息
-                    user_success, user_info = await self.user(user_id)
-                    username = "未知用户"
-                    if user_success and isinstance(user_info, dict):
-                        username = user_info.get("Name", "未知用户")
-                    
-                    enriched_item = {
-                        "UserId": user_id,
-                        "Username": username,
-                        "DeviceName": result_item[1],
-                        "ClientName": result_item[2], 
-                        "RemoteAddress": result_item[3],
-                        "LastActivity": result_item[4],
-                        "ActivityCount": result_item[5]
-                    }
-                    enriched_results.append(enriched_item)
-                
-                LOGGER.info(f"根据IP查询用户成功: {ip_address} - 找到 {len(enriched_results)} 个用户")
-                return True, enriched_results
-            else:
-                LOGGER.error(f"根据IP查询用户失败: {ip_address} - {result.error}")
-                return False, f"🤕Emby 服务器连接失败: {result.error}"
-                
+            results = await self._playback_query("users_by_ip", {
+                "ip": ip_address, "start": start_time, "end": end_time})
+            if results is None:
+                return False, "🤕Emby 服务器连接失败: 播放查询服务无响应"
+            if len(results) == 0:
+                return False, "无数据"
+            enriched = await self._enrich_playback_users(results)
+            LOGGER.info(f"根据IP查询用户成功: {ip_address} - 找到 {len(enriched)} 个用户")
+            return True, enriched
         except Exception as e:
             LOGGER.error(f"根据IP查询用户异常: {ip_address} - {str(e)}")
             return False, str(e)
 
+
     async def get_users_by_device_name(self, device_name: str, days: int = None) -> Tuple[bool, Union[List[Dict], str]]:
-        """
-        根据设备名关键词查询使用该设备的用户信息（已修复SQL注入问题）
-        :param device_name: 设备名关键词
-        :param days: 查询天数范围，None表示查询所有时间
-        :return: (是否成功, 用户信息列表或错误信息)
-        """
+        """根据设备名查询使用过的用户信息 (固定模板播放查询)"""
         try:
-            # 验证关键词（基本的安全检查）
-            if not device_name or len(device_name.strip()) == 0:
-                LOGGER.error("设备名关键词不能为空")
-                return False, "设备名关键词不能为空"
-            
-            # 清理关键词，防止SQL注入
-            safe_keyword = device_name.replace("'", "''").replace(";", "").replace("--", "")
-            
-            # 构建安全的SQL查询，查询使用包含指定关键词的设备名的用户
-            sql = f"""
-                SELECT DISTINCT UserId, 
-                       DeviceName, 
-                       ClientName, 
-                       RemoteAddress,
-                       MAX(DateCreated) AS LastActivity,
-                       COUNT(*) AS ActivityCount
-                FROM PlaybackActivity 
-                WHERE DeviceName LIKE '%{safe_keyword}%' 
-            """
+            start_time = end_time = ""
             if days:
-                # 计算查询时间范围
                 sub_time = datetime.now(timezone(timedelta(hours=8)))
                 start_time = (sub_time - timedelta(days=days)).strftime("%Y-%m-%d %H:%M:%S")
                 end_time = sub_time.strftime("%Y-%m-%d %H:%M:%S")
-                sql += f" AND DateCreated >= '{start_time}' AND DateCreated <= '{end_time}'"
-            sql += " GROUP BY UserId, DeviceName, ClientName, RemoteAddress"
-            sql += " ORDER BY LastActivity DESC"
-            
-            data = {
-                "CustomQueryString": sql,
-                "ReplaceUserId": False
-            }
-            
-            result = await self._request('POST', f'/emby/user_usage_stats/submit_custom_query?api_key={emby_api}', json=data)
-            if result.success and result.data:
-                ret = result.data
-                if len(ret.get("colums", [])) == 0:
-                    return False, ret.get("message", "无数据")
-                
-                # 获取查询结果
-                results = ret.get("results", [])
-                
-                # 为每个用户获取用户名信息
-                enriched_results = []
-                for result_item in results:
-                    user_id = result_item[0]  # UserId 是第一列
-                    
-                    # 获取用户详细信息
-                    user_success, user_info = await self.user(user_id)
-                    username = "未知用户"
-                    if user_success and isinstance(user_info, dict):
-                        username = user_info.get("Name", "未知用户")
-                    
-                    enriched_item = {
-                        "UserId": user_id,
-                        "Username": username,
-                        "DeviceName": result_item[1],
-                        "ClientName": result_item[2], 
-                        "RemoteAddress": result_item[3],
-                        "LastActivity": result_item[4] if len(result_item) > 4 else "未知",
-                        "ActivityCount": result_item[5] if len(result_item) > 5 else 0
-                    }
-                    enriched_results.append(enriched_item)
-                
-                LOGGER.info(f"根据设备名查询用户成功: {device_name} - 找到 {len(enriched_results)} 个用户")
-                return True, enriched_results
-            else:
-                LOGGER.error(f"根据设备名查询用户失败: {device_name} - {result.error}")
-                return False, f"🤕Emby 服务器连接失败: {result.error}"
-                
+            results = await self._playback_query("users_by_device", {
+                "kw": device_name, "start": start_time, "end": end_time})
+            if results is None:
+                return False, "🤕Emby 服务器连接失败: 播放查询服务无响应"
+            if len(results) == 0:
+                return False, "无数据"
+            enriched = await self._enrich_playback_users(results)
+            LOGGER.info(f"根据设备名查询用户成功: {device_name} - 找到 {len(enriched)} 个用户")
+            return True, enriched
         except Exception as e:
             LOGGER.error(f"根据设备名查询用户异常: {device_name} - {str(e)}")
             return False, str(e)
 
+
     async def get_users_by_client_name(self, client_name: str, days: int = None) -> Tuple[bool, Union[List[Dict], str]]:
-        """
-        根据客户端名关键词查询使用该客户端的用户信息（已修复SQL注入问题）
-        :param client_name: 客户端名关键词
-        :param days: 查询天数范围，None表示查询所有时间
-        :return: (是否成功, 用户信息列表或错误信息)
-        """
+        """根据客户端名查询使用过的用户信息 (固定模板播放查询)"""
         try:
-            # 验证关键词（基本的安全检查）
-            if not client_name or len(client_name.strip()) == 0:
-                LOGGER.error("客户端名关键词不能为空")
-                return False, "客户端名关键词不能为空"
-            
-            # 清理关键词，防止SQL注入
-            safe_keyword = client_name.replace("'", "''").replace(";", "").replace("--", "")
-            
-            # 构建安全的SQL查询，查询使用包含指定关键词的客户端名的用户
-            sql = f"""
-                SELECT DISTINCT UserId, 
-                       DeviceName, 
-                       ClientName, 
-                       RemoteAddress,
-                       MAX(DateCreated) AS LastActivity,
-                       COUNT(*) AS ActivityCount
-                FROM PlaybackActivity 
-                WHERE ClientName LIKE '%{safe_keyword}%' 
-            """
+            start_time = end_time = ""
             if days:
-                # 计算查询时间范围
                 sub_time = datetime.now(timezone(timedelta(hours=8)))
                 start_time = (sub_time - timedelta(days=days)).strftime("%Y-%m-%d %H:%M:%S")
                 end_time = sub_time.strftime("%Y-%m-%d %H:%M:%S")
-                sql += f" AND DateCreated >= '{start_time}' AND DateCreated <= '{end_time}'"
-            sql += " GROUP BY UserId, DeviceName, ClientName, RemoteAddress"
-            sql += " ORDER BY LastActivity DESC"
-            
-            data = {
-                "CustomQueryString": sql,
-                "ReplaceUserId": False
-            }
-            
-            result = await self._request('POST', f'/emby/user_usage_stats/submit_custom_query?api_key={emby_api}', json=data)
-            if result.success and result.data:
-                ret = result.data
-                if len(ret.get("colums", [])) == 0:
-                    return False, ret.get("message", "无数据")
-                
-                # 获取查询结果
-                results = ret.get("results", [])
-                
-                # 为每个用户获取用户名信息
-                enriched_results = []
-                for result_item in results:
-                    user_id = result_item[0]  # UserId 是第一列
-                    
-                    # 获取用户详细信息
-                    user_success, user_info = await self.user(user_id)
-                    username = "未知用户"
-                    if user_success and isinstance(user_info, dict):
-                        username = user_info.get("Name", "未知用户")
-                    
-                    enriched_item = {
-                        "UserId": user_id,
-                        "Username": username,
-                        "DeviceName": result_item[1],
-                        "ClientName": result_item[2], 
-                        "RemoteAddress": result_item[3],
-                        "LastActivity": result_item[4] if len(result_item) > 4 else "未知",
-                        "ActivityCount": result_item[5] if len(result_item) > 5 else 0
-                    }
-                    enriched_results.append(enriched_item)
-                
-                LOGGER.info(f"根据客户端名查询用户成功: {client_name} - 找到 {len(enriched_results)} 个用户")
-                return True, enriched_results
-            else:
-                LOGGER.error(f"根据客户端名查询用户失败: {client_name} - {result.error}")
-                return False, f"🤕Emby 服务器连接失败: {result.error}"
-                
+            results = await self._playback_query("users_by_client", {
+                "kw": client_name, "start": start_time, "end": end_time})
+            if results is None:
+                return False, "🤕Emby 服务器连接失败: 播放查询服务无响应"
+            if len(results) == 0:
+                return False, "无数据"
+            enriched = await self._enrich_playback_users(results)
+            LOGGER.info(f"根据客户端名查询用户成功: {client_name} - 找到 {len(enriched)} 个用户")
+            return True, enriched
         except Exception as e:
             LOGGER.error(f"根据客户端名查询用户异常: {client_name} - {str(e)}")
             return False, str(e)
 
+
     async def get_emby_user_devices(self, offset: int = 0, limit: int = 20) -> Tuple[bool, List[Dict], bool, bool]:
-        """
-        获取用户设备统计，支持分页
-        :param offset: 偏移量
-        :param limit: 每页数量
-        :return: (是否成功, 设备数据, 是否有上一页, 是否有下一页)
-        """
+        """用户设备统计分页: [[用户名, device_count, ip_count], ...]"""
         try:
-            sql = f"""
-                SELECT UserId, 
-                       COUNT(DISTINCT DeviceName || '' || ClientName) AS device_count,
-                       COUNT(DISTINCT RemoteAddress) AS ip_count 
-                FROM PlaybackActivity 
-                GROUP BY UserId 
-                ORDER BY device_count DESC 
-                LIMIT {int(limit + 1)} 
-                OFFSET {int(offset)}
-            """
-            
-            data = {
-                "CustomQueryString": sql,
-                "ReplaceUserId": True
-            }
-            
-            result = await self._request('POST', f'/emby/user_usage_stats/submit_custom_query?api_key={emby_api}', json=data)
-            if result.success and result.data:
-                ret = result.data
-                if len(ret.get("colums", [])) == 0:
-                    return False, [], False, False
-                
-                results = ret.get("results", [])
-                
-                # 判断是否有下一页
-                has_next = len(results) > limit
-                if has_next:
-                    results = results[:-1]  # 去掉多查的一条
-                
-                # 判断是否有上一页
-                has_prev = offset > 0
-                
-                LOGGER.debug(f"获取用户设备统计成功: offset={offset}, limit={limit}")
-                return True, results, has_prev, has_next
-            else:
-                LOGGER.error(f"获取用户设备统计失败: {result.error}")
+            results = await self._playback_query("device_stats", {
+                "limit": int(limit + 1), "offset": int(offset)})
+            if results is None or len(results) == 0:
                 return False, [], False, False
-                
+            has_next = len(results) > limit
+            if has_next:
+                results = results[:-1]
+            return True, results, offset > 0, has_next
         except Exception as e:
             LOGGER.error(f"获取用户设备统计异常: {str(e)}")
             return False, [], False, False
